@@ -57,24 +57,43 @@ private struct AIToolCard: View {
             AIToolIcon(tool: tool)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: tool.name).font(Theme.bodyEmphasized).foregroundStyle(Theme.textPrimary)
-                subtitle.font(Theme.footnote.weight(.regular)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                subtitle(now: now).font(Theme.footnote.weight(.regular)).foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
             Spacer(minLength: Theme.spaceM)
-            if let usage = state.usage, state.problem?.hidesReading != true {
-                usage.ageText(at: now)
-                    .font(Theme.footnote.weight(.regular))
-                    .foregroundStyle(usage.isStale(at: now) ? Theme.statusWarningText : Theme.textSecondary)
+            if let usage = state.displayUsage(at: now) {
+                let isStale = state.isStale(at: now)
+                HStack(spacing: 6) {
+                    if isStale, usage.sourceDateUnknown != true {
+                        Chip(title: "Out of date", kind: .warning, isSmall: true)
+                            .fixedSize()
+                            .help(state.staleTooltip(tool: tool, usage: usage))
+                    }
+                    if isStale {
+                        usage.ageText(at: now)
+                            .font(Theme.footnote.weight(.regular))
+                            .foregroundStyle(Theme.statusWarningText)
+                            .lineLimit(1)
+                            .help(state.staleTooltip(tool: tool, usage: usage))
+                    } else {
+                        usage.ageText(at: now)
+                            .font(Theme.footnote.weight(.regular))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
             }
         }
         .accessibilityElement(children: .combine)
     }
 
-    private var subtitle: Text {
+    private func subtitle(now: Date) -> Text {
         if state.problem == .signedOut { return Text("Signed out") }
         if state.problem == .apiKey { return Text("\(tool.appName) · API key") }
         if state.problem == .localDataMissing { return Text("No quota data") }
-        if let source = state.usage?.source { return Text(verbatim: source) }
-        guard let plan = state.usage?.planText else { return Text(verbatim: tool.appName) }
+        let usage = state.displayUsage(at: now)
+        if state.problem == .expired, usage == nil { return Text("Sign-in expired") }
+        if let source = usage?.source { return Text(verbatim: source) }
+        guard let plan = usage?.planText else { return Text(verbatim: tool.appName) }
         return Text("\(tool.appName) · \(plan)")
     }
 
@@ -83,15 +102,15 @@ private struct AIToolCard: View {
             message(tool.signInHint)
         } else if state.problem == .apiKey {
             message("Signed in with an API key. API keys are billed per use and have no plan limits.")
-        } else if let usage = state.usage {
-            let isStale = usage.isStale(at: now)
+        } else if let usage = state.displayUsage(at: now) {
+            let isStale = state.isStale(at: now)
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(usage.windows, id: \.id) { window in
                     QuotaRow(window: window, tool: tool, isStale: isStale)
                 }
-                if tool == .copilot { CopilotDetails(usage: usage) }
-                AIReviewDetails(usage: usage)
-                AIDollarBalances(usage: usage)
+                if tool == .copilot { CopilotDetails(usage: usage, isStale: isStale) }
+                AIReviewDetails(usage: usage, isStale: isStale)
+                AIDollarBalances(usage: usage, isStale: isStale)
                 if let credits = usage.credits { CreditsRow(credits: credits, isStale: isStale) }
                 if let credits = usage.topUpCredits { CreditsRow(credits: credits, title: "Top-up credits", isStale: isStale) }
                 if isStale { staleNote(usage) }
@@ -116,7 +135,11 @@ private struct AIToolCard: View {
                 : state.problem == .expired
                     ? Text("Last reading \(date) · use \(tool.appName) to refresh")
                     : Text("Last reading \(date) · Monny keeps trying")
-        return note.font(Theme.footnote.weight(.regular)).foregroundStyle(Theme.textSecondary)
+        return
+            note
+            .font(Theme.footnote.weight(.regular))
+            .foregroundStyle(Theme.textSecondary)
+            .help(state.staleTooltip(tool: tool, usage: usage))
     }
 
     private func message(_ text: LocalizedStringKey) -> some View {

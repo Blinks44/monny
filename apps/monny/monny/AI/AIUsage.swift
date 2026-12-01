@@ -25,7 +25,7 @@ struct AIToolOrder {
 
 /// One rolling limit of a plan, as the service reports it.
 nonisolated struct AIQuotaWindow: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, Sendable { case session, weekly, monthly }
+    enum Kind: String, Codable, Sendable { case session, daily, weekly, monthly }
 
     var kind: Kind
     /// Share of the limit used, 0…1.
@@ -117,6 +117,7 @@ nonisolated struct AIQuotaWindow: Codable, Equatable, Sendable {
         } else {
             switch kind {
             case .session: kindRank = 0
+            case .daily: kindRank = 1
             case .weekly: kindRank = 2
             case .monthly: kindRank = 3
             }
@@ -163,6 +164,8 @@ nonisolated struct AIUsage: Codable, Equatable, Sendable {
 
     /// Older readings are drawn as stale.
     static let freshness: TimeInterval = 15 * 60
+    /// How long the last valid reading stays visible as stale after a sign-in expires.
+    static let expiredRetention: TimeInterval = 24 * 3_600
 
     func isStale(at now: Date = .now) -> Bool { sourceDateUnknown == true || now.timeIntervalSince(date) > Self.freshness }
 

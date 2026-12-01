@@ -187,6 +187,7 @@ extension AIQuotaWindow.Kind {
     var title: LocalizedStringKey {
         switch self {
         case .session: "5-hour window"
+        case .daily: "Daily"
         case .weekly: "Weekly"
         case .monthly: "Monthly"
         }
@@ -196,6 +197,7 @@ extension AIQuotaWindow.Kind {
     var shortTitle: LocalizedStringKey {
         switch self {
         case .session: "5 hours"
+        case .daily: "Daily"
         case .weekly: "Weekly"
         case .monthly: "Monthly"
         }
@@ -238,6 +240,7 @@ extension AIQuotaWindow {
     private func modelTitle(_ model: String) -> Text {
         switch kind {
         case .session: Text("\(model) only · 5 hours")
+        case .daily: Text("\(model) only · daily")
         case .weekly: Text("\(model) only · weekly")
         case .monthly: Text("\(model) only · monthly")
         }
@@ -541,8 +544,10 @@ extension CopilotQuota {
 /// Unmetered Copilot data never implies a remaining balance or a percentage ceiling.
 struct CopilotDetails: View {
     let usage: AIUsage
+    var isStale = false
 
     var body: some View {
+        let stale = isStale || usage.isStale()
         ForEach(usage.unlimitedCopilotQuotas ?? [], id: \.self) { quota in
             HStack {
                 Text(quota.label)
@@ -550,7 +555,7 @@ struct CopilotDetails: View {
                 Text("Unlimited")
             }
             .font(Theme.footnote.weight(.medium))
-            .foregroundStyle(usage.isStale() ? Theme.textTertiary : Theme.textPrimary)
+            .foregroundStyle(stale ? Theme.textTertiary : Theme.textPrimary)
             .accessibilityElement(children: .combine)
         }
         if let credits = usage.creditsUsed {
@@ -560,7 +565,7 @@ struct CopilotDetails: View {
                 Text(credits, format: .number.precision(.fractionLength(0...2))).monospacedDigit()
             }
             .font(Theme.footnote.weight(.medium))
-            .foregroundStyle(usage.isStale() ? Theme.textTertiary : Theme.textPrimary)
+            .foregroundStyle(stale ? Theme.textTertiary : Theme.textPrimary)
             .accessibilityElement(children: .combine)
         }
         if usage.windows.isEmpty && usage.unlimitedCopilotQuotas?.isEmpty != false {
@@ -585,6 +590,7 @@ extension AmpQuota {
 /// Balances reported in USD, separate from generic tool credits and subscription windows.
 struct AIDollarBalances: View {
     let usage: AIUsage
+    var isStale = false
     @Environment(\.locale) private var locale
 
     var body: some View {
@@ -599,7 +605,7 @@ struct AIDollarBalances: View {
             Text(value, format: .currency(code: "USD").locale(locale)).monospacedDigit()
         }
         .font(Theme.footnote.weight(.medium))
-        .foregroundStyle(usage.isStale() ? Theme.textTertiary : Theme.textPrimary)
+        .foregroundStyle(isStale || usage.isStale() ? Theme.textTertiary : Theme.textPrimary)
         .accessibilityElement(children: .combine)
     }
 }
@@ -625,6 +631,7 @@ extension AIQuotaLabel {
 /// Count-only sources never acquire an inferred subscription quota bar.
 struct AIReviewDetails: View {
     let usage: AIUsage
+    var isStale = false
     var body: some View {
         if let count = usage.reviewCount {
             HStack {
@@ -633,11 +640,28 @@ struct AIReviewDetails: View {
                 Text(count, format: .number.precision(.fractionLength(0))).monospacedDigit()
             }
             .font(Theme.footnote.weight(.medium))
-            .foregroundStyle(usage.isStale() ? Theme.textTertiary : Theme.textPrimary)
+            .foregroundStyle(isStale || usage.isStale() ? Theme.textTertiary : Theme.textPrimary)
             .accessibilityElement(children: .combine)
             Text("This source reports review counts, not a remaining quota.")
                 .font(Theme.footnote.weight(.regular)).foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+extension AIUsageMonitor.ToolState {
+    /// Tooltip explaining why a reading is marked stale in the popover and dashboard.
+    func staleTooltip(tool: AITool, usage: AIUsage) -> Text {
+        if usage.sourceDateUnknown == true {
+            return Text("Open Windsurf to update its cached quota. The age of this local reading is unknown.")
+        }
+        if tool == .jetBrains {
+            return Text("Open your JetBrains IDE to refresh its quota.")
+        }
+        if problem == .expired {
+            return Text("The sign-in has expired. Use \(tool.appName) once to renew it.")
+        }
+        let date = usage.date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+        return Text("Last reading \(date) · Monny keeps trying")
     }
 }

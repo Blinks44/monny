@@ -55,34 +55,44 @@ private struct AIToolTile: View {
     let now: Date
 
     var body: some View {
+        let usage = state.displayUsage(at: now)
+        let isStale = state.isStale(at: now)
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 6) {
                 AIToolIcon(tool: tool, size: 18)
                 Text(verbatim: tool.name)
+                Spacer(minLength: Theme.spaceM)
+                if let usage, isStale {
+                    Chip(title: "Out of date", kind: .warning, isSmall: true)
+                        .fixedSize()
+                        .help(state.staleTooltip(tool: tool, usage: usage))
+                }
             }
             .font(Theme.label)
             .foregroundStyle(tool == .claude || tool == .cursor ? tool.color : Theme.textPrimary)
-            if let usage = state.usage, state.problem?.hidesReading != true {
+            if let usage {
                 // 12 pt between a bar and the next label, as drawn in `KPI · Claude`.
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(usage.windows, id: \.id) { window in
-                        QuotaRow(window: window, tool: tool, isStale: usage.isStale(at: now), isCompact: true)
+                        QuotaRow(window: window, tool: tool, isStale: isStale, isCompact: true)
                     }
-                    if tool == .copilot { CopilotDetails(usage: usage) }
-                    AIReviewDetails(usage: usage)
-                    AIDollarBalances(usage: usage)
+                    if tool == .copilot { CopilotDetails(usage: usage, isStale: isStale) }
+                    AIReviewDetails(usage: usage, isStale: isStale)
+                    AIDollarBalances(usage: usage, isStale: isStale)
                     if tool == .codebuff, let credits = usage.credits {
-                        CreditsRow(credits: credits, isStale: usage.isStale(at: now))
+                        CreditsRow(credits: credits, isStale: isStale)
                     }
                     if let credits = usage.topUpCredits {
-                        CreditsRow(credits: credits, title: "Top-up credits", isStale: usage.isStale(at: now))
+                        CreditsRow(credits: credits, title: "Top-up credits", isStale: isStale)
                     }
                 }
             } else {
                 Text(
-                    state.problem == .signedOut || state.problem == .localDataMissing || state.problem == .expired
-                        ? tool.signInHint
-                        : state.problem == .apiKey ? "Signed in with an API key, which has no plan limits." : "Checking…"
+                    state.problem == .expired
+                        ? "The sign-in has expired. Use \(tool.appName) once to renew it."
+                        : state.problem == .signedOut || state.problem == .localDataMissing
+                            ? tool.signInHint
+                            : state.problem == .apiKey ? "Signed in with an API key, which has no plan limits." : "Checking…"
                 )
                 .font(Theme.footnote.weight(.regular))
                 .foregroundStyle(Theme.textSecondary)
@@ -176,7 +186,7 @@ private struct NextResetsCard: View {
 
     private var rows: [(tool: AITool, window: AIQuotaWindow)] {
         states.flatMap { tool, state -> [(tool: AITool, window: AIQuotaWindow)] in
-            guard state.problem?.hidesReading != true, let usage = state.usage, !usage.isStale(at: now) else { return [] }
+            guard let usage = state.displayUsage(at: now), !state.isStale(at: now) else { return [] }
             return usage.windows.filter { $0.isPlanLimit && !$0.hasReset(at: now) && $0.resetsAt != nil }.map { (tool, $0) }
         }
         .sorted { ($0.window.resetsAt ?? .distantFuture) < ($1.window.resetsAt ?? .distantFuture) }
@@ -233,10 +243,15 @@ private struct NextResetsCard: View {
         let time = date.resetClockText
         let margin = Duration.seconds(resetsAt.timeIntervalSince(date))
             .formatted(.units(allowed: [.days, .hours, .minutes], width: .wide, maximumUnitCount: 1))
-        let body =
-            window.kind == .session
-            ? Text("At this pace the 5-hour limit runs out around \(time), about \(margin) before it resets. Estimate.")
-            : Text("At this pace the weekly limit runs out around \(time), about \(margin) before it resets. Estimate.")
+        let body: Text =
+            switch window.kind {
+            case .session:
+                Text("At this pace the 5-hour limit runs out around \(time), about \(margin) before it resets. Estimate.")
+            case .daily:
+                Text("At this pace the daily limit runs out around \(time), about \(margin) before it resets. Estimate.")
+            case .weekly, .monthly:
+                Text("At this pace the weekly limit runs out around \(time), about \(margin) before it resets. Estimate.")
+            }
         let name = tool == .antigravity ? window.serviceName(tool) : tool.name
         return AnyView(
             VStack(alignment: .leading, spacing: 4) {
@@ -271,7 +286,7 @@ private struct SourcesCard: View {
                         detail(state).font(Theme.footnote.weight(.regular)).foregroundStyle(Theme.textSecondary)
                     }
                     Spacer(minLength: Theme.spaceM)
-                    status(state)
+                    status(state, for: tool)
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -289,12 +304,14 @@ private struct SourcesCard: View {
         return Text("\(plan) · \(usage.ageText(at: now))")
     }
 
-    @ViewBuilder private func status(_ state: AIUsageMonitor.ToolState) -> some View {
+    @ViewBuilder private func status(_ state: AIUsageMonitor.ToolState, for tool: AITool) -> some View {
         switch state.problem {
         case .signedOut: Chip(title: "Signed out", kind: .warning)
         case .localDataMissing: Chip(title: "No quota data", kind: .warning)
         case .apiKey: Chip(title: "API key")
-        case .expired: Chip(title: "Sign-in expired", kind: .warning)
+        case .expired:
+            Chip(title: "Sign-in expired", kind: .warning)
+                .help(Text("The sign-in has expired. Use \(tool.appName) once to renew it."))
         // A rate limit or a network hiccup does not matter while the last reading is fresh.
         case .unavailable where state.usage.map({ !$0.isStale(at: now) }) ?? false:
             Chip(title: "Connected", symbol: "checkmark.circle.fill", kind: .success)

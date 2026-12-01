@@ -2,6 +2,11 @@
 
 Notable changes to Monny. Versions follow the app version shown in **Settings → About**.
 
+## 1.8.6: 2026-12-01
+
+- Updated Antigravity quota requests to the current client User-Agent (`antigravity/hub/2.24.0`) and expanded response decoding for `displayName`, `window`, top-level `buckets`, daily windows, and proto3 JSON buckets that omit `remainingFraction` when exhausted.
+- Kept the last valid AI quota windows visible as stale for up to 24 hours after a local OAuth session expires, with an out-of-date badge and expired-session tooltip in both the menu bar popover and dashboard cards.
+
 ## 1.8.5: 2026-11-27
 
 - AI limit checks now run concurrently across installed tools and update each card as soon as its service responds.

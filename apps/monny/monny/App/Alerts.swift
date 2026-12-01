@@ -124,6 +124,7 @@ extension AlertMonitor.Alert {
             let period: String =
                 switch window.kind {
                 case .session: String(localized: "5 hours")
+                case .daily: String(localized: "Daily")
                 case .weekly: String(localized: "Weekly")
                 case .monthly: String(localized: "Monthly")
                 }
@@ -153,8 +154,10 @@ extension AlertMonitor.Alert {
         case .aiLimitLow(_, let window) where window.isExhausted:
             switch (window.kind, window.resetsAt) {
             case (.session, let date?): String(localized: "The 5-hour limit is used up. It resets \(date.resetText).")
+            case (.daily, let date?): String(localized: "The daily limit is used up. It resets \(date.resetText).")
             case (.weekly, let date?): String(localized: "The weekly limit is used up. It resets \(date.resetText).")
             case (.session, nil): String(localized: "The 5-hour limit is used up.")
+            case (.daily, nil): String(localized: "The daily limit is used up.")
             case (.weekly, nil): String(localized: "The weekly limit is used up.")
             case (.monthly, let date?): String(localized: "The monthly limit is used up. It resets \(date.resetText).")
             case (.monthly, nil): String(localized: "The monthly limit is used up.")
@@ -163,9 +166,12 @@ extension AlertMonitor.Alert {
             switch (window.kind, window.resetsAt) {
             case (.session, let date?):
                 String(localized: "\(window.left.percentText) of the 5-hour limit left, and it resets \(date.resetText).")
+            case (.daily, let date?):
+                String(localized: "\(window.left.percentText) of the daily limit left, and it resets \(date.resetText).")
             case (.weekly, let date?):
                 String(localized: "\(window.left.percentText) of the weekly limit left, and it resets \(date.resetText).")
             case (.session, nil): String(localized: "\(window.left.percentText) of the 5-hour limit left.")
+            case (.daily, nil): String(localized: "\(window.left.percentText) of the daily limit left.")
             case (.weekly, nil): String(localized: "\(window.left.percentText) of the weekly limit left.")
             case (.monthly, let date?):
                 String(localized: "\(window.left.percentText) of the monthly limit left, and it resets \(date.resetText).")

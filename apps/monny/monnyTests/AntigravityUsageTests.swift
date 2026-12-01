@@ -33,15 +33,33 @@ struct AntigravityUsageTests {
 
     @Test func skipsUnknownDisabledAndMalformedBuckets() throws {
         let reading = try AntigravityUsage.usage(
-            summary(
+            Data(
                 """
-                {"bucketId":"gemini-weekly","remainingFraction":1},
-                {"bucketId":"gemini-5h","remainingFraction":true},
-                {"bucketId":"3p-weekly","remainingFraction":0,"disabled":true},
-                {"bucketId":"3p-5h","remainingFraction":1.5},
-                {"bucketId":"gemini-argon-wtu-weekly","resetTime":"2027-01-18T08:00:00Z"},
-                {"bucketId":"unknown-weekly","remainingFraction":0.2}
-                """), now: now)
+                {
+                  "groups": [
+                    {
+                      "displayName": "Gemini Models",
+                      "buckets": [
+                        {"bucketId":"gemini-weekly","remainingFraction":1},
+                        {"bucketId":"gemini-5h","remainingFraction":true},
+                        {"bucketId":"3p-weekly","remainingFraction":0,"disabled":true},
+                        {"bucketId":"3p-5h","remainingFraction":1.5},
+                        {"bucketId":"gemini-daily"},
+                        {"bucketId":"gemini-daily","resetTime":"not-a-date"}
+                      ]
+                    },
+                    {
+                      "displayName": "Other",
+                      "buckets": [
+                        {"bucketId":"unknown-weekly","remainingFraction":0.2}
+                      ]
+                    }
+                  ],
+                  "buckets": [
+                    {"bucketId":"mystery-5h","remainingFraction":0.5}
+                  ]
+                }
+                """.utf8), now: now)
         #expect(reading.windows.count == 1)
         #expect(reading.windows.first?.left == 1)
         #expect(reading.windows.first?.kind == .weekly)
@@ -50,6 +68,61 @@ struct AntigravityUsageTests {
         #expect(throws: AIUsageProblem.unavailable(retryAfter: nil)) {
             try AntigravityUsage.usage(Data(#"{"status":"SUCCESS"}"#.utf8), now: now)
         }
+    }
+
+    @Test func treatsOmittedRemainingFractionWithResetTimeAsExhaustedProto3Zero() throws {
+        let reading = try AntigravityUsage.usage(
+            summary(
+                """
+                {"bucketId":"gemini-5h","resetTime":"2027-01-15T10:30:00Z"},
+                {"bucketId":"gemini-argon-wtu-weekly","resetTime":"2027-01-18T08:00:00Z"}
+                """), now: now)
+        #expect(reading.windows.count == 2)
+        #expect(reading.windows.map(\.left) == [0, 0])
+        #expect(reading.windows.map(\.isExhausted) == [true, true])
+        #expect(reading.windows.map(\.label) == [.antigravityGemini, .antigravityArgon])
+        #expect(reading.windows.map(\.kind) == [.session, .weekly])
+        #expect(reading.windows[0].resetsAt == (try Date("2027-01-15T10:30:00Z", strategy: .iso8601)))
+        #expect(reading.windows[1].resetsAt == (try Date("2027-01-18T08:00:00Z", strategy: .iso8601)))
+    }
+
+    @Test func readsDisplayNameWindowAndTopLevelBucketsAndNormalizesDailyCadence() throws {
+        let payload = """
+            {
+              "groups": [
+                {
+                  "displayName": "Claude / GPT",
+                  "buckets": [
+                    {"displayName": "Weekly", "window": "QUOTA_WINDOW_WEEKLY", "remainingFraction": 0.6},
+                    {"displayName": "Daily", "window": "daily", "remainingFraction": 0.4},
+                    {"window": "5h", "resetTime": "2027-01-15T12:00:00Z"}
+                  ]
+                },
+                {
+                  "displayName": "Gemini 4 Argon",
+                  "buckets": [
+                    {"displayName": "7-day quota", "remainingFraction": 0.8}
+                  ]
+                }
+              ],
+              "buckets": [
+                {"displayName": "Gemini Daily", "window": "24h", "remainingFraction": 0.9},
+                {"displayName": "Gemini 5-hour", "remainingFraction": 0.7}
+              ]
+            }
+            """
+        let reading = try AntigravityUsage.usage(Data(payload.utf8), now: now)
+        #expect(
+            reading.windows.map(\.label) == [
+                .antigravityGemini, .antigravityGemini,
+                .antigravityClaudeGPT, .antigravityClaudeGPT, .antigravityClaudeGPT,
+                .antigravityArgon,
+            ])
+        #expect(reading.windows.map(\.kind) == [.session, .daily, .session, .daily, .weekly, .weekly])
+        #expect(reading.windows.map(\.duration) == [18_000, 86_400, 18_000, 86_400, 604_800, 604_800])
+        #expect(reading.windows.map(\.left) == [0.7, 0.9, 0, 0.4, 0.6, 0.8])
+        #expect(Set(reading.windows.map(\.id)).count == 6)
+        #expect(AntigravityUsage.userAgent == "antigravity/hub/2.24.0 darwin/arm64")
     }
 
     @Test func decodesKeychainCredentialWithBase64PrefixAndPlainJSON() throws {

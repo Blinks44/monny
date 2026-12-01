@@ -13,6 +13,22 @@ final class AIUsageMonitor {
         /// The last successful reading, kept across launches so a stale one can still be shown.
         var usage: AIUsage?
         var problem: AIUsageProblem?
+
+        /// Last valid reading that can still be shown: hidden for signed-out / API-key / missing
+        /// tools, and dropped once an expired session's cached reading is older than 24 hours.
+        func displayUsage(at now: Date = .now) -> AIUsage? {
+            guard problem?.hidesReading != true, let usage else { return nil }
+            if problem == .expired, now.timeIntervalSince(usage.date) > AIUsage.expiredRetention {
+                return nil
+            }
+            return usage
+        }
+
+        /// True when the displayed reading should be marked stale, either by age or expired session.
+        func isStale(at now: Date = .now) -> Bool {
+            guard let usage = displayUsage(at: now) else { return false }
+            return problem == .expired || usage.isStale(at: now)
+        }
     }
 
     private(set) var isEnabled = false
@@ -134,8 +150,7 @@ final class AIUsageMonitor {
     func historyValues(at now: Date = .now) -> [HistoryMetric: Double] {
         var values: [HistoryMetric: Double] = [:]
         for (tool, state) in states where installed.contains(tool) {
-            guard isEnabled, state.problem?.hidesReading != true,
-                let usage = state.usage, !usage.isStale(at: now)
+            guard isEnabled, let usage = state.displayUsage(at: now), !state.isStale(at: now)
             else { continue }
             // Model limits stay out of history: the chart draws each tool's plan windows.
             for window in usage.windows where window.isPlanLimit && !window.hasReset(at: now) {
@@ -275,6 +290,9 @@ final class AIUsageMonitor {
             }
         case .failure(let problem):
             state.problem = problem
+            if problem == .expired, let usage = state.usage, now.timeIntervalSince(usage.date) > AIUsage.expiredRetention {
+                state.usage = nil
+            }
             if problem.hidesReading || problem == .expired { recoveredWindows.remove(tool) }
         }
         if states[tool] != state { states[tool] = state }
@@ -525,24 +543,24 @@ extension HistoryMetric {
         case (.grok, _): .grokCredits
         case (.jetBrains, _): .jetBrainsMonthly
         case (.copilot, _): .copilotPremium
-        case (.cline, .session): .clineSession
+        case (.cline, .session), (.cline, .daily): .clineSession
         case (.cline, .weekly): .clineWeekly
         case (.cline, .monthly): .clineMonthly
         case (.codebuff, _): .codebuffWeekly
-        case (.amp, .session): .ampFree
+        case (.amp, .session), (.amp, .daily): .ampFree
         case (.amp, _): .ampMonthly
         case (.augment, _): .augmentMonthly
         case (.nous, _): .nousMonthly
-        case (.kimi, .session): .kimiSession
+        case (.kimi, .session), (.kimi, .daily): .kimiSession
         case (.kimi, .weekly): .kimiWeekly
         case (.kimi, .monthly): .kimiMonthly
-        case (.openCodeGo, .session): .openCodeSession
+        case (.openCodeGo, .session), (.openCodeGo, .daily): .openCodeSession
         case (.openCodeGo, .weekly): .openCodeWeekly
         case (.openCodeGo, .monthly): .openCodeMonthly
-        case (.alibabaToken, .session): .alibabaTokenSession
+        case (.alibabaToken, .session), (.alibabaToken, .daily): .alibabaTokenSession
         case (.alibabaToken, .weekly): .alibabaTokenWeekly
         case (.alibabaToken, .monthly): .alibabaTokenMonthly
-        case (.alibabaCoding, .session): .alibabaCodingSession
+        case (.alibabaCoding, .session), (.alibabaCoding, .daily): .alibabaCodingSession
         case (.alibabaCoding, .weekly): .alibabaCodingWeekly
         case (.alibabaCoding, .monthly): .alibabaCodingMonthly
         case (.kilo, _): .kiloMonthly

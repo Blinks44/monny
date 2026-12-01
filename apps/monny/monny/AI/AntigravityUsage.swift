@@ -5,7 +5,7 @@ import Foundation
 /// locations even when interactive `/usage` still reports quotas).
 nonisolated enum AntigravityUsage {
     static let endpoint = URL(string: "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary")!
-    static let userAgent = "antigravity/hub/2.9.1 darwin/arm64"
+    static let userAgent = "antigravity/hub/2.24.0 darwin/arm64"
 
     private static let keyringBase64Prefix = "go-keyring-base64:"
 
@@ -51,11 +51,19 @@ nonisolated enum AntigravityUsage {
             throw .unavailable(retryAfter: nil)
         }
         var windows: [AIQuotaWindow] = []
-        for group in summary.groups {
-            for bucket in group.buckets.compactMap(\.value) {
-                guard let window = bucket.window, !windows.contains(where: { $0.id == window.id }) else { continue }
-                windows.append(window)
+        func append(_ bucket: Bucket, groupDisplayName: String?) {
+            guard let window = bucket.quotaWindow(groupDisplayName: groupDisplayName),
+                !windows.contains(where: { $0.id == window.id })
+            else { return }
+            windows.append(window)
+        }
+        for group in (summary.groups ?? []).compactMap(\.value) {
+            for bucket in (group.buckets ?? []).compactMap(\.value) {
+                append(bucket, groupDisplayName: group.displayName)
             }
+        }
+        for bucket in (summary.buckets ?? []).compactMap(\.value) {
+            append(bucket, groupDisplayName: nil)
         }
         guard !windows.isEmpty else { throw .unavailable(retryAfter: nil) }
         return AIUsage(windows: AIQuotaWindow.normalized(windows), date: now)
@@ -76,36 +84,156 @@ nonisolated enum AntigravityUsage {
     }
 
     private struct Summary: Decodable {
-        struct Group: Decodable {
-            let buckets: [Lossy<Bucket>]
+        struct Group: Decodable, Sendable {
+            let displayName: String?
+            let buckets: [Lossy<Bucket>]?
         }
 
-        let groups: [Group]
+        let groups: [Lossy<Group>]?
+        let buckets: [Lossy<Bucket>]?
     }
 
     private struct Bucket: Decodable, Sendable {
-        let bucketId: String
+        let bucketId: String?
+        let displayName: String?
+        let window: Lossy<String>?
         let remainingFraction: Double?
         let resetTime: String?
         let disabled: Bool?
 
-        var window: AIQuotaWindow? {
-            guard disabled != true, let remainingFraction, remainingFraction.isFinite,
-                (0...1).contains(remainingFraction)
-            else { return nil }
-            let kind: AIQuotaWindow.Kind
-            let label: AIQuotaLabel
-            switch bucketId {
-            case "gemini-5h": (kind, label) = (.session, .antigravityGemini)
-            case "gemini-weekly": (kind, label) = (.weekly, .antigravityGemini)
-            case "3p-5h": (kind, label) = (.session, .antigravityClaudeGPT)
-            case "3p-weekly": (kind, label) = (.weekly, .antigravityClaudeGPT)
-            case "gemini-argon-wtu-weekly": (kind, label) = (.weekly, .antigravityArgon)
-            default: return nil
+        func quotaWindow(groupDisplayName: String?) -> AIQuotaWindow? {
+            guard disabled != true else { return nil }
+            let trimmedReset = resetTime?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resetsAt = trimmedReset.flatMap { $0.isEmpty ? nil : ClaudeUsageResponse.date(from: $0) }
+
+            let remaining: Double
+            if let remainingFraction {
+                guard remainingFraction.isFinite, (0...1).contains(remainingFraction) else { return nil }
+                remaining = remainingFraction
+            } else if resetsAt != nil {
+                // Proto3 JSON omits 0.0 float/double fields; a populated resetTime indicates an exhausted bucket.
+                remaining = 0
+            } else {
+                return nil
             }
-            return AIQuotaWindow(
-                kind: kind, used: 1 - remainingFraction, resetsAt: resetTime.flatMap(ClaudeUsageResponse.date(from:)),
-                duration: kind == .session ? 5 * 3_600 : 7 * 86_400, label: label)
+
+            guard let label = Self.resolveGroup(bucketId: bucketId, displayName: displayName, groupDisplayName: groupDisplayName),
+                let kind = Self.resolveKind(
+                    window: window?.value, bucketId: bucketId, displayName: displayName, groupDisplayName: groupDisplayName)
+            else { return nil }
+
+            let duration: TimeInterval =
+                switch kind {
+                case .session: 5 * 3_600
+                case .daily: 86_400
+                case .weekly: 7 * 86_400
+                case .monthly: 30 * 86_400
+                }
+            return AIQuotaWindow(kind: kind, used: 1 - remaining, resetsAt: resetsAt, duration: duration, label: label)
+        }
+
+        private static func resolveGroup(bucketId: String?, displayName: String?, groupDisplayName: String?) -> AIQuotaLabel? {
+            if let label = classifyGroup(in: [bucketId, displayName]) {
+                return label
+            }
+            return classifyGroup(in: [groupDisplayName])
+        }
+
+        private static func classifyGroup(in sources: [String?]) -> AIQuotaLabel? {
+            let allTokens = sources.compactMap { $0 }.flatMap(tokens(of:))
+            guard !allTokens.isEmpty else { return nil }
+            if allTokens.contains("argon") { return .antigravityArgon }
+            if allTokens.contains(where: {
+                ["claude", "gpt", "3p", "anthropic", "openai", "thirdparty"].contains($0)
+            }) || hasAdjacent(allTokens, "third", "party") {
+                return .antigravityClaudeGPT
+            }
+            if allTokens.contains("gemini") { return .antigravityGemini }
+            return nil
+        }
+
+        private static func resolveKind(
+            window: String?, bucketId: String?, displayName: String?, groupDisplayName: String?
+        ) -> AIQuotaWindow.Kind? {
+            for source in [window, bucketId, displayName, groupDisplayName] {
+                guard let source else { continue }
+                if let kind = classifyKind(in: tokens(of: source)) {
+                    return kind
+                }
+            }
+            return nil
+        }
+
+        private static func classifyKind(in tokens: [String]) -> AIQuotaWindow.Kind? {
+            guard !tokens.isEmpty else { return nil }
+            // Check multi-word durations first so "7 day" does not match bare "day".
+            if hasAdjacent(tokens, "5", "hour") || hasAdjacent(tokens, "5", "hours")
+                || hasAdjacent(tokens, "5", "hr") || hasAdjacent(tokens, "5", "hrs")
+                || hasAdjacent(tokens, "five", "hour") || hasAdjacent(tokens, "five", "hours")
+            {
+                return .session
+            }
+            if hasAdjacent(tokens, "7", "day") || hasAdjacent(tokens, "7", "days")
+                || hasAdjacent(tokens, "seven", "day") || hasAdjacent(tokens, "seven", "days")
+                || hasAdjacent(tokens, "1", "week")
+            {
+                return .weekly
+            }
+            if hasAdjacent(tokens, "24", "hour") || hasAdjacent(tokens, "24", "hours")
+                || hasAdjacent(tokens, "24", "hr") || hasAdjacent(tokens, "24", "hrs")
+                || hasAdjacent(tokens, "1", "day")
+            {
+                return .daily
+            }
+            if tokens.contains(where: {
+                ["5h", "5hr", "5hrs", "5hour", "5hours", "fivehour", "fivehours", "session", "18000s"].contains($0)
+            }) {
+                return .session
+            }
+            if tokens.contains(where: {
+                ["weekly", "week", "7d", "7day", "7days", "1w", "1wk", "1week", "sevenday", "sevendays", "604800s"].contains($0)
+            }) {
+                return .weekly
+            }
+            if tokens.contains(where: {
+                ["daily", "day", "1d", "1day", "24h", "24hr", "24hrs", "24hour", "24hours", "86400s"].contains($0)
+            }) {
+                return .daily
+            }
+            return nil
+        }
+
+        private static func tokens(of text: String) -> [String] {
+            var result: [String] = []
+            var current = ""
+            var previousWasLowercase = false
+            for scalar in text.unicodeScalars {
+                if CharacterSet.alphanumerics.contains(scalar) {
+                    let isUppercase = CharacterSet.uppercaseLetters.contains(scalar)
+                    if previousWasLowercase && isUppercase && !current.isEmpty {
+                        result.append(current.lowercased())
+                        current = ""
+                    }
+                    current.unicodeScalars.append(scalar)
+                    previousWasLowercase = CharacterSet.lowercaseLetters.contains(scalar)
+                } else {
+                    if !current.isEmpty {
+                        result.append(current.lowercased())
+                        current = ""
+                    }
+                    previousWasLowercase = false
+                }
+            }
+            if !current.isEmpty { result.append(current.lowercased()) }
+            return result
+        }
+
+        private static func hasAdjacent(_ tokens: [String], _ first: String, _ second: String) -> Bool {
+            guard tokens.count >= 2 else { return false }
+            for index in 0..<(tokens.count - 1) where tokens[index] == first && tokens[index + 1] == second {
+                return true
+            }
+            return false
         }
     }
 }

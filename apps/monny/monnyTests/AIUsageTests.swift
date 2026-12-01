@@ -385,4 +385,44 @@ struct AIUsageTests {
             #expect(monitor.states[tool]?.usage?.windows.map(\.kind) == [.session, .weekly])
         }
     }
+
+    @MainActor @Test func expiredSessionKeepsLastReadingStaleUpTo24Hours() async {
+        let readingTime = now
+        let cached = AIUsage(
+            windows: [
+                AIQuotaWindow(
+                    kind: .session, used: 0.25, resetsAt: readingTime.addingTimeInterval(4 * 3_600),
+                    duration: 5 * 3_600, label: .antigravityGemini)
+            ],
+            date: readingTime)
+        let monitor = AIUsageMonitor(installed: [.antigravity], states: [.antigravity: .init(usage: cached)]) { _, _ in
+            .failure(.expired)
+        }
+
+        // Five minutes later, token expires: last valid windows stay visible as stale immediately,
+        // and are excluded from history.
+        let fiveMinutesLater = readingTime.addingTimeInterval(5 * 60)
+        await monitor.pollTools([.antigravity], notificationsOn: false, now: fiveMinutesLater)
+        let earlyState = monitor.states[.antigravity]
+        #expect(earlyState?.problem == .expired)
+        #expect(earlyState?.displayUsage(at: fiveMinutesLater) == cached)
+        #expect(earlyState?.isStale(at: fiveMinutesLater) == true)
+        #expect(monitor.historyValues(at: fiveMinutesLater).isEmpty)
+
+        // At 23 hours, the cached reading is still retained as stale.
+        let twentyThreeHoursLater = readingTime.addingTimeInterval(23 * 3_600)
+        await monitor.pollTools([.antigravity], notificationsOn: false, now: twentyThreeHoursLater)
+        let retainedState = monitor.states[.antigravity]
+        #expect(retainedState?.displayUsage(at: twentyThreeHoursLater) == cached)
+        #expect(retainedState?.isStale(at: twentyThreeHoursLater) == true)
+
+        // Past 24 hours, displayUsage hides the reading immediately and the next expired poll clears it.
+        let pastRetention = readingTime.addingTimeInterval(AIUsage.expiredRetention + 1)
+        #expect(retainedState?.displayUsage(at: pastRetention) == nil)
+        #expect(retainedState?.isStale(at: pastRetention) == false)
+
+        await monitor.pollTools([.antigravity], notificationsOn: false, now: pastRetention)
+        #expect(monitor.states[.antigravity]?.usage == nil)
+        #expect(monitor.states[.antigravity]?.problem == .expired)
+    }
 }

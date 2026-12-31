@@ -9,6 +9,21 @@ nonisolated enum AntigravityUsage {
 
     private static let keyringBase64Prefix = "go-keyring-base64:"
 
+    static func credential(read: (String) async -> Data?) async -> Data? {
+        for account in ["antigravity-unified", "antigravity"] {
+            if let data = await read(account), !data.isEmpty { return data }
+        }
+        return nil
+    }
+
+    // Older versions can interpret "usage" as a prompt.
+    static func supportsUsage(_ output: String) -> Bool {
+        let version = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let number = version.hasPrefix("v") ? String(version.dropFirst()) : version
+        return number.wholeMatch(of: /[0-9]+[.][0-9]+[.][0-9]+/) != nil
+            && number.compare("1.5.22", options: .numeric) != .orderedAscending
+    }
+
     static func token(_ data: Data, now: Date) throws(AIUsageProblem) -> String {
         guard !data.isEmpty, data.count <= 256 * 1_024 else { throw .signedOut }
         let jsonData: Data
@@ -50,9 +65,31 @@ nonisolated enum AntigravityUsage {
         guard let summary = try? JSONDecoder().decode(Summary.self, from: data) else {
             throw .unavailable(retryAfter: nil)
         }
+        return try usage(summary, now: now, fromCLI: false)
+    }
+
+    private struct Report: Decodable {
+        struct Command: Decodable {
+            let name: String
+            let data: Summary
+        }
+        let status: String
+        let command: Command
+    }
+
+    static func cliUsage(_ data: Data, now: Date) throws(AIUsageProblem) -> AIUsage {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let report = try? decoder.decode(Report.self, from: data),
+            report.status == "SUCCESS", report.command.name == "usage"
+        else { throw .unavailable(retryAfter: nil) }
+        return try usage(report.command.data, now: now, fromCLI: true)
+    }
+
+    private static func usage(_ summary: Summary, now: Date, fromCLI: Bool) throws(AIUsageProblem) -> AIUsage {
         var windows: [AIQuotaWindow] = []
         func append(_ bucket: Bucket, groupDisplayName: String?) {
-            guard let window = bucket.quotaWindow(groupDisplayName: groupDisplayName),
+            guard let window = bucket.quotaWindow(groupDisplayName: groupDisplayName, fromCLI: fromCLI),
                 !windows.contains(where: { $0.id == window.id })
             else { return }
             windows.append(window)
@@ -94,6 +131,7 @@ nonisolated enum AntigravityUsage {
     }
 
     private struct Bucket: Decodable, Sendable {
+        let id: String?
         let bucketId: String?
         let displayName: String?
         let window: Lossy<String>?
@@ -101,16 +139,18 @@ nonisolated enum AntigravityUsage {
         let resetTime: String?
         let disabled: Bool?
 
-        func quotaWindow(groupDisplayName: String?) -> AIQuotaWindow? {
+        func quotaWindow(groupDisplayName: String?, fromCLI: Bool) -> AIQuotaWindow? {
             guard disabled != true else { return nil }
+            let bucketId = fromCLI ? id : bucketId
             let trimmedReset = resetTime?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resetsAt = trimmedReset.flatMap { $0.isEmpty ? nil : ClaudeUsageResponse.date(from: $0) }
+            let reset = trimmedReset.flatMap { $0.isEmpty ? nil : ClaudeUsageResponse.date(from: $0) }
 
+            let resetsAt = fromCLI && reset?.timeIntervalSince1970 == 0 ? nil : reset
             let remaining: Double
             if let remainingFraction {
                 guard remainingFraction.isFinite, (0...1).contains(remainingFraction) else { return nil }
                 remaining = remainingFraction
-            } else if resetsAt != nil {
+            } else if !fromCLI, resetsAt != nil {
                 // Proto3 JSON omits 0.0 float/double fields; a populated resetTime indicates an exhausted bucket.
                 remaining = 0
             } else {

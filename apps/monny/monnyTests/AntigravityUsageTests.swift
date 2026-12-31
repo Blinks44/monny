@@ -149,6 +149,43 @@ struct AntigravityUsageTests {
         }
     }
 
+    @Test func prefersUnifiedSessionAndSupportsOlderInstallations() async {
+        let unified = await AntigravityUsage.credential { Data($0.utf8) }
+        #expect(unified == Data("antigravity-unified".utf8))
+        let legacy = await AntigravityUsage.credential { $0 == "antigravity" ? Data("legacy".utf8) : nil }
+        #expect(legacy == Data("legacy".utf8))
+        #expect(!AntigravityUsage.supportsUsage("1.5.9"))
+        #expect(!AntigravityUsage.supportsUsage("unknown"))
+        #expect(AntigravityUsage.supportsUsage("v1.5.22\n"))
+        #expect(AntigravityUsage.supportsUsage("1.6.7"))
+    }
+
+    @Test func usesCLIWindowsWhenSummaryOnlyListsModels() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AntigravityFixtureProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let reader = AIUsageReader(session: session)
+        let data = credential("models-only")
+        let report = Data(
+            """
+            {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[
+                {"id":"gemini-weekly","remaining_fraction":0.75,"reset_time":"2027-01-18T08:00:00Z"},
+                {"id":"gemini-5h","remaining_fraction":0.5},
+                {"id":"3p-weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+                {"id":"3p-5h","remaining_fraction":0},
+                {"id":"argon-weekly","reset_time":"2027-01-18T08:00:00Z"}
+            ]}]}}}
+            """.utf8)
+        let usage = try await reader.readAntigravity(readCredential: { data }, readUsage: { report }, now: now).get()
+        #expect(usage.windows.map(\.left) == [0.5, 0.75, 0, 1])
+        #expect(usage.windows.map(\.kind) == [.session, .weekly, .session, .weekly])
+        #expect(usage.windows.map(\.label) == [.antigravityGemini, .antigravityGemini, .antigravityClaudeGPT, .antigravityClaudeGPT])
+        let reset = try Date("2027-01-18T08:00:00Z", strategy: .iso8601)
+        #expect(usage.windows.compactMap(\.resetsAt) == [reset])
+        #expect(usage.recoveryContext != nil)
+    }
+
     @Test func fetchesQuotaSummaryDirectlyWithExpectedHeadersAndHandlesErrors() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [AntigravityFixtureProtocol.self]
@@ -285,7 +322,9 @@ nonisolated private final class AntigravityFixtureProtocol: URLProtocol, @unchec
         let auth = request.value(forHTTPHeaderField: "Authorization")
         let status = auth == "Bearer rejected" ? 403 : auth == "Bearer rate-limit" ? 429 : 200
         let payload =
-            #"{"groups":[{"buckets":[{"bucketId":"gemini-weekly","remainingFraction":0.75},{"bucketId":"3p-5h","remainingFraction":0.5}]}]}"#
+            auth == "Bearer models-only"
+            ? #"{"groups":[{"displayName":"All Models","buckets":[{"bucketId":"gemini-4-neon-high","remainingFraction":1}]}]}"#
+            : #"{"groups":[{"buckets":[{"bucketId":"gemini-weekly","remainingFraction":0.75},{"bucketId":"3p-5h","remainingFraction":0.5}]}]}"#
         guard let url = request.url,
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Retry-After": "0"])
         else { return }

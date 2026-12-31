@@ -100,6 +100,7 @@ actor AIUsageReader {
     func readAntigravity(
         readCredential: (@Sendable () async -> Data?)? = nil,
         refreshCredential: (@Sendable () async -> Void)? = nil,
+        readUsage: @Sendable () async -> Data? = AIUsageReader.antigravityCLIUsage,
         now: Date
     ) async -> Result<AIUsage, AIUsageProblem> {
         let load: @Sendable () async -> Data? = readCredential ?? { await Self.antigravityCredentialData() }
@@ -120,7 +121,12 @@ actor AIUsageReader {
             return .failure(error)
         }
         return await fetch(AntigravityUsage.request(token: token), now: now) {
-            try AntigravityUsage.usage($0, now: now)
+            if let usage = try? AntigravityUsage.usage($0, now: now) { return usage }
+            // A successful summary can list individual models without any quota windows.
+            guard !Task.isCancelled, let report = await readUsage() else {
+                throw AIUsageProblem.unavailable(retryAfter: nil)
+            }
+            return try AntigravityUsage.cliUsage(report, now: now)
         }
     }
 
@@ -132,7 +138,19 @@ actor AIUsageReader {
     /// Antigravity CLI writes its login Keychain item with `/usr/bin/security`, so reading it the
     /// same way asks the user nothing; `antigravity-acp` uses a different ACL and is not read.
     private static func antigravityCredentialData() async -> Data? {
-        await Self.run("/usr/bin/security", ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"])
+        await AntigravityUsage.credential { account in
+            await Self.run("/usr/bin/security", ["find-generic-password", "-s", "gemini", "-a", account, "-w"])
+        }
+    }
+
+    private static func antigravityCLIUsage() async -> Data? {
+        guard let executable = AIUsageCommand.executable("agy"),
+            let version = await AIUsageCommand.run(executable, arguments: ["--version"], timeout: .seconds(5)),
+            version.status == 0, AntigravityUsage.supportsUsage(version.stdout), !Task.isCancelled,
+            let output = await AIUsageCommand.run(executable, arguments: ["usage", "--json"]),
+            output.status == 0
+        else { return nil }
+        return Data(output.stdout.utf8)
     }
 
     /// Lets Antigravity CLI renew its own Keychain session when the ~1-hour OAuth access token
@@ -422,13 +440,13 @@ actor AIUsageReader {
 
     func fetch(
         _ request: URLRequest, now: Date, allowsUnmetered: Bool = false,
-        decode: (Data) throws -> AIUsage
+        decode: (Data) async throws -> AIUsage
     ) async -> Result<AIUsage, AIUsageProblem> {
         switch await fetchData(request, now: now) {
         case .failure(let error): return .failure(error)
         case .success(let data):
             do {
-                var usage = try decode(data)
+                var usage = try await decode(data)
                 let auth = request.value(forHTTPHeaderField: "Authorization") ?? request.value(forHTTPHeaderField: "Cookie")
                 if let auth {
                     let context =

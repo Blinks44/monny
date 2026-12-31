@@ -2,6 +2,10 @@
 
 Notable changes to Monny. Versions follow the app version shown in **Settings → About**.
 
+## 1.8.7: 2026-12-31
+
+- Fixed a false “Session expired” message after Antigravity CLI moved its sign-in to a new Keychain entry. Monny now asks the CLI for five-hour and weekly limits when the API returns only a list of models. [#3](https://github.com/Blinks44/monny/issues/3)
+
 ## 1.8.6: 2026-12-01
 
 - Updated Antigravity quota requests to the current client User-Agent (`antigravity/hub/2.24.0`) and expanded response decoding for `displayName`, `window`, top-level `buckets`, daily windows, and proto3 JSON buckets that omit `remainingFraction` when exhausted.
